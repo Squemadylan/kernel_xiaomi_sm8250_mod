@@ -202,6 +202,9 @@ jobs:
           cp -a KernelSU_src/kernel/. drivers/kernelsu/
           grep -q 'kernelsu' drivers/Makefile || printf '\nobj-$(CONFIG_KSU) += kernelsu/\n' >> drivers/Makefile
           grep -q 'drivers/kernelsu/Kconfig' drivers/Kconfig || sed -i '/endmenu/i source "drivers/kernelsu/Kconfig"' drivers/Kconfig
+          # cp 方式没有 .git，Makefile 会回落到 -DKSU_VERSION=16，导致管理器版本不匹配
+          sed -i 's/-DKSU_VERSION=16/-DKSU_VERSION=11272/' drivers/kernelsu/Makefile
+          grep -n 'DKSU_VERSION' drivers/kernelsu/Makefile
           echo "=== KSU driver injected ==="; ls drivers/kernelsu | head -20
           
           echo "✅ $KSU_VARIANT configuration complete ($KSU_VARIANT 配置完成)"
@@ -498,15 +501,24 @@ jobs:
           echo "📊 CCache Statistics (CCache 统计信息):"
           ccache --show-stats
 
-      - name: 🔍 Verify KSU in Image
+      - name: 🔍 Verify KSU in Image (hard gate)
         run: |
           cd "$KERNEL_SOURCE"
-          echo "=== key config ==="
-          grep -E "CONFIG_(KSU|KPROBES|HAVE_KPROBES|OVERLAY_FS|KALLSYMS_ALL)=" out/.config
-          echo "=== Image strings ==="
-          strings out/arch/arm64/boot/Image | grep -m5 -iE "kernelsu|ksu_" || true
+          IMG=out/arch/arm64/boot/Image
+          echo "=== key config (build-time truth) ==="
+          grep -E "CONFIG_(KSU|KPROBES|HAVE_KPROBES|OVERLAY_FS)=" out/.config
+          echo "=== version string ==="
+          strings $IMG | grep -m1 "Linux version"
+          echo "=== KPROBES branch check ==="
+          if strings $IMG | grep -q "KPROBES is disabled"; then
+            echo "FATAL: KPROBES not enabled, KSU will not init (this is the dib failure mode)"
+            exit 1
+          fi
+          echo "OK: kprobe branch compiled in"
+          echo "=== KSU runtime strings ==="
+          strings $IMG | grep -c "KernelSU:"
           echo "=== Image size ==="
-          ls -lh out/arch/arm64/boot/Image
+          ls -lh $IMG
 
       - name: 📝 Setting Version Variables (设置版本变量)
         run: |
