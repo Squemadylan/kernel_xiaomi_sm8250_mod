@@ -116,7 +116,7 @@ jobs:
           sudo apt install -y \
             bc binutils-dev bison build-essential ca-certificates ccache cmake curl file flex \
             git libelf-dev libssl-dev make ninja-build python3-dev texinfo u-boot-tools xz-utils \
-            zlib1g-dev libncurses-dev wget zip cpio python3 python3-pip tree gcc clang lld llvm jq
+            zlib1g-dev libncurses-dev wget zip cpio python3 python3-pip tree gcc clang lld llvm jq clang-18 lld-18 llvm-18
           echo "✅ Dependency installation complete (依赖安装完成)"
           
       - name: ⚙️ Configuring ccache (配置 ccache)
@@ -144,50 +144,20 @@ jobs:
           git clone https://github.com/cctv18/kernel_xiaomi_sm8250_mod.git -b 4.19.157-cctv18-lxc20250706 --depth=1 $KERNEL_SOURCE
           echo "✅ Kernel source code cloning complete (内核源码克隆完成)"
 
-      - name: 📥 Caching toolchain (缓存工具链)
-        id: cache-toolchain
-        uses: actions/cache@v4
-        with:
-          path: ${{ env.TOOLCHAIN_DIR }}
-          key: toolchain-clang-r547379-gcc-${{ hashFiles('**/*.sh') }}
-          restore-keys: |
-            toolchain-clang-r547379-gcc-
-            toolchain-
-            
-      - name: 📥 Download the compilation toolchain (下载编译工具链)
-        if: steps.cache-toolchain.outputs.cache-hit == 'null'
+      - name: 📥 Use clang-18 (matches known-bootable cctv18 20250706)
         run: |
-          echo "正在下载编译工具链..."
-          # 创建工具链目录
-          #rm -rf "$TOOLCHAIN_DIR/clang"
-          #rm -rf "$TOOLCHAIN_DIR/gcc/gcc64"
-          #rm -rf "$TOOLCHAIN_DIR/gcc/gcc32"
-          mkdir -p "$TOOLCHAIN_DIR/clang"
-          mkdir -p "$TOOLCHAIN_DIR/gcc/gcc64"
-          mkdir -p "$TOOLCHAIN_DIR/gcc/gcc32"
-          
-          # 下载 Clang
-          echo "正在下载 Clang..."
-          cd "$TOOLCHAIN_DIR/clang"
-          wget -q https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86/+archive/refs/heads/main/clang-r547379.tar.gz -O clang-r547379.tar.gz
-          tar -xzf clang-r547379.tar.gz
-          rm clang-r547379.tar.gz
-          
-          # 下载 GCC
-          echo "正在下载 GCC工具链..."
-          cd "$TOOLCHAIN_DIR/gcc/gcc64"
-          git init
-          git remote add origin https://github.com/LineageOS/android_prebuilts_gcc_linux-x86_aarch64_aarch64-linux-android-4.9.git
-          git fetch --depth 1 origin
-          git checkout FETCH_HEAD
-          
-          cd "$TOOLCHAIN_DIR/gcc/gcc32"
-          git init
-          git remote add origin https://github.com/LineageOS/android_prebuilts_gcc_linux-x86_arm_arm-linux-androideabi-4.9.git
-          git fetch --depth 1 origin
-          git checkout FETCH_HEAD
-          
-          echo "✅ Toolchain download complete (工具链下载完成)"
+          echo "=== installed clang-18 ==="
+          /usr/lib/llvm-18/bin/clang --version | head -2
+          /usr/lib/llvm-18/bin/ld.lld --version | head -1
+          # 建立 shim 目录，提供 kernel Makefile 期望的可执行名
+          mkdir -p "$WORKDIR/clang18bin"
+          for t in clang clang++ ld.lld llvm-ar llvm-nm llvm-objcopy llvm-objdump llvm-strip llvm-readelf llvm-readobj; do
+            if [ -x "/usr/lib/llvm-18/bin/$t" ]; then
+              ln -sf "/usr/lib/llvm-18/bin/$t" "$WORKDIR/clang18bin/$t"
+            fi
+          done
+          ls -l "$WORKDIR/clang18bin"
+          echo "CLANG18_BIN=$WORKDIR/clang18bin" >> $GITHUB_ENV
 
       - name: ⚙️ Configuring KernelSU (配置 KernelSU)
         run: |
@@ -254,13 +224,10 @@ jobs:
           cd "$KERNEL_SOURCE"
           
           # 设置环境变量
-          export PATH="$TOOLCHAIN_DIR/clang/bin:$PATH"
+          export PATH="$CLANG18_BIN:$PATH"
           
           # 定义构建参数
           MAKE_ARGS="ARCH=arm64 SUBARCH=arm64 LLVM=1 LLVM_IAS=1 \
-            CROSS_COMPILE=$TOOLCHAIN_DIR/gcc/gcc64/bin/aarch64-linux-android- \
-            CROSS_COMPILE_COMPAT=$TOOLCHAIN_DIR/gcc/gcc32/bin/arm-linux-androideabi- \
-            CROSS_COMPILE_ARM32=$TOOLCHAIN_DIR/gcc/gcc32/bin/arm-linux-androideabi- \
             CLANG_TRIPLE=aarch64-linux-gnu- \
             LD=ld.lld HOSTLD=ld.lld \
             KCFLAGS=-Wno-error \
@@ -508,7 +475,14 @@ jobs:
           echo "=== key config (build-time truth) ==="
           grep -E "CONFIG_(KSU|KPROBES|HAVE_KPROBES|OVERLAY_FS)=" out/.config
           echo "=== version string ==="
-          strings $IMG | grep -m1 "Linux version"
+          VER=$(strings $IMG | grep -m1 "Linux version")
+          echo "$VER"
+          echo "--- compiler gate (clang>=21 panics on this 4.19 vendor) ---"
+          echo "$VER" | grep -oE "clang version [0-9]+" | head -1
+          if echo "$VER" | grep -qE "clang version (2[1-9]|[3-9][0-9])"; then
+            echo "FATAL: compiler too new, must be clang<=18"; exit 1
+          fi
+          echo "OK: compiler version acceptable"
           echo "=== KPROBES branch check ==="
           if strings $IMG | grep -q "KPROBES is disabled"; then
             echo "FATAL: KPROBES not enabled, KSU will not init (this is the dib failure mode)"
