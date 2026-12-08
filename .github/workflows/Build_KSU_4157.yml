@@ -217,6 +217,7 @@ jobs:
           
           # 定义构建参数
           MAKE_ARGS="ARCH=arm64 SUBARCH=arm64 LLVM=1 LLVM_IAS=1 \
+            CROSS_COMPILE=aarch64-linux-gnu- \
             CLANG_TRIPLE=aarch64-linux-gnu- \
             LD=ld.lld HOSTLD=ld.lld \
             KCFLAGS=-Wno-error \
@@ -230,6 +231,12 @@ jobs:
           
           # 生成设备配置
           echo "🔧 Generating ${DEVICE} configuration... (正在生成 ${DEVICE} 的配置)"
+          # 断言：clang 必须按 aarch64 目标工作（CROSS_COMPILE 缺失会让它退回宿主 x86_64，
+          # 表现为 atomic_lse.h 里 "unknown register name 'w0' in asm"）
+          echo | $WORKDIR/clang18bin/clang --target=aarch64-linux-gnu -dM -E - 2>/dev/null | grep -q "__aarch64__" \
+            || { echo "FATAL: clang target is not aarch64"; exit 1; }
+          echo "OK: clang target = aarch64"
+
           make $MAKE_ARGS -j$(nproc --all) ${DEVICE}_defconfig
           
           # 开启一些附加优化配置
