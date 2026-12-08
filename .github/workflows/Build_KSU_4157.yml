@@ -61,7 +61,7 @@ env:
 
 jobs:
   prepare:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     outputs:
       matrix: ${{ steps.set-matrix.outputs.matrix }}
     steps:
@@ -76,7 +76,7 @@ jobs:
 
   build:
     needs: prepare
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     permissions:
       contents: write
       actions: write
@@ -84,7 +84,7 @@ jobs:
       matrix: ${{fromJson(needs.prepare.outputs.matrix)}}
       fail-fast: false
     env:
-      CCACHE_COMPILERCHECK: "%compiler% -dumpmachine; %compiler% -dumpversion"
+      _UNUSED_CCACHE_COMPILERCHECK: "%compiler% -dumpmachine; %compiler% -dumpversion"
       CCACHE_NOHASHDIR: "true"
       CCACHE_HARDLINK: "true"
       WORKDIR: "${{ github.workspace }}"
@@ -116,27 +116,9 @@ jobs:
           sudo apt install -y \
             bc binutils-dev bison build-essential ca-certificates ccache cmake curl file flex \
             git libelf-dev libssl-dev make ninja-build python3-dev texinfo u-boot-tools xz-utils \
-            zlib1g-dev libncurses-dev wget zip cpio python3 python3-pip tree gcc clang lld llvm jq clang-18 lld-18 llvm-18
+            zlib1g-dev libncurses-dev wget zip cpio python3 python3-pip tree gcc clang lld llvm jq
           echo "✅ Dependency installation complete (依赖安装完成)"
           
-      - name: ⚙️ Configuring ccache (配置 ccache)
-        run: |
-          mkdir -p ~/.cache
-          ccache --version
-          ccache --max-size=4G
-          ccache --set-config=compression=true
-          ccache --zero-stats
-          echo "CCACHE_DIR=$HOME/.cache" >> $GITHUB_ENV
-          
-      - name: 📥 Restore ccache (恢复 ccache 缓存)
-        uses: actions/cache@v4
-        with:
-          path: ~/.cache
-          key: ccache-${{ github.event.inputs.compiled_system }}-${{ hashFiles('**/Makefile') }}
-          restore-keys: |
-            ccache-${{ github.event.inputs.compiled_system }}-
-            ccache-
-            
       - name: 📥 Cloning kernel source code （克隆内核源码）
         run: |
           echo "正在克隆内核源码..."
@@ -144,19 +126,26 @@ jobs:
           git clone https://github.com/cctv18/kernel_xiaomi_sm8250_mod.git -b 4.19.157-cctv18-lxc20250706 --depth=1 $KERNEL_SOURCE
           echo "✅ Kernel source code cloning complete (内核源码克隆完成)"
 
-      - name: 📥 Use clang-18 (matches known-bootable cctv18 20250706)
+      - name: 📥 Pin clang-18 (matches known-bootable cctv18 20250706)
         run: |
-          echo "=== installed clang-18 ==="
-          /usr/lib/llvm-18/bin/clang --version | head -2
-          /usr/lib/llvm-18/bin/ld.lld --version | head -1
-          # 建立 shim 目录，提供 kernel Makefile 期望的可执行名
+          echo "=== find clang-18 ==="
+          for d in /usr/lib/llvm-18/bin /usr/bin; do ls -d $d 2>/dev/null; done
+          CLANG=$(command -v clang-18 || echo /usr/lib/llvm-18/bin/clang)
+          $CLANG --version | head -2
+          LLD=$(command -v ld.lld-18 || echo /usr/lib/llvm-18/bin/ld.lld)
+          $LLD --version | head -1
+          # shim 目录：把 kernel 期望的工具名全部指向 clang-18
           mkdir -p "$WORKDIR/clang18bin"
           for t in clang clang++ ld.lld llvm-ar llvm-nm llvm-objcopy llvm-objdump llvm-strip llvm-readelf llvm-readobj; do
-            if [ -x "/usr/lib/llvm-18/bin/$t" ]; then
-              ln -sf "/usr/lib/llvm-18/bin/$t" "$WORKDIR/clang18bin/$t"
-            fi
+            SRC=""
+            [ -x "/usr/lib/llvm-18/bin/$t" ] && SRC="/usr/lib/llvm-18/bin/$t"
+            [ -z "$SRC" ] && SRC=$(command -v "${t}-18" 2>/dev/null || true)
+            [ -n "$SRC" ] && ln -sf "$SRC" "$WORKDIR/clang18bin/$t"
           done
-          ls -l "$WORKDIR/clang18bin"
+          echo "--- shim ---"; ls -l "$WORKDIR/clang18bin"
+          # 硬断言：必须真的是 18.x
+          "$WORKDIR/clang18bin/clang" --version | grep -qE "clang version 18" || { echo "FATAL: clang-18 not active"; exit 1; }
+          echo "OK: clang-18 pinned"
           echo "CLANG18_BIN=$WORKDIR/clang18bin" >> $GITHUB_ENV
 
       - name: ⚙️ Configuring KernelSU (配置 KernelSU)
@@ -466,7 +455,7 @@ jobs:
             
           # 显示 ccache 统计信息
           echo "📊 CCache Statistics (CCache 统计信息):"
-          ccache --show-stats
+          echo "ccache stats skipped"
 
       - name: 🔍 Verify KSU in Image (hard gate)
         run: |
